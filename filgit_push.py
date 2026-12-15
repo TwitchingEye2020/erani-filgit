@@ -96,6 +96,40 @@ def grab(pattern, text, group=1):
     return m.group(group).replace(",", "").strip()
 
 
+# Labels on filgit's stock page. Used to stop a search at the next label.
+LABELS = {x.lower() for x in [
+    "Previous Close", "Day Low / High", "52W Low / High", "52-Week Low / High", "Trade Amount",
+    "Trade Volume", "Market Cap", "P/E Ratio", "Earnings Per Share", "EPS", "Book Value Per Share",
+    "Dividend Yield", "Sector", "Subsector", "Outstanding Shares", "Board Lot"]}
+
+VALUE = {
+    "money":   r"₱?\s*" + NUM,
+    "number":  NUM,
+    "percent": NUM + r"\s*%",
+    "range":   r"₱?\s*" + NUM + r"\s*(?:-|–|—)\s*₱?\s*" + NUM,
+    "cap":     r"(₱?\s*[\d,.]+\s*(?:Thousand|Million|Billion|Trillion))",
+}
+
+
+def after_label(lines, labels, kind, look=8):
+    """Find a line equal to one of `labels`, skip definition text, return the first line that is
+    only a value. Stops at the next label. Returns '' (or None for ranges) if nothing found."""
+    wanted = {x.lower() for x in labels}
+    for i, ln in enumerate(lines):
+        if ln.lower() not in wanted:
+            continue
+        for nxt in lines[i + 1: i + 1 + look]:
+            low = nxt.lower()
+            if low in LABELS and low not in wanted:
+                break                      # reached the next field: this one has no value
+            m = re.fullmatch(VALUE[kind], nxt, re.I)
+            if m:
+                if kind == "range":
+                    return (m.group(1).replace(",", ""), m.group(2).replace(",", ""))
+                return m.group(1).replace(",", "").strip()
+    return None if kind == "range" else ""
+
+
 def scrape_stock(sym):
     """Per-stock page. Returns dict; blank string for anything not found."""
     url = f"https://filgit.com/{sym.lower()}-stock-price-pse"
@@ -108,28 +142,31 @@ def scrape_stock(sym):
     if status != 200:
         return {"symbol": sym, "error": f"HTTP {status}"}
     t = page_text(body)
-    G = r"[\s:]*₱?\s*"                       # gap: spaces, colon, optional peso sign (no letters)
-    SEP = r"\s*(?:-|–|—|to|/)\s*₱?\s*"       # between low and high
-    day = re.search(r"Day(?:'s)?\s*(?:Low\s*/\s*High|Range)" + G + NUM + SEP + NUM, t, re.I)
-    wk = re.search(r"52[\s-]*W(?:ee)?k?s?\s*(?:Low\s*/\s*High|Range)" + G + NUM + SEP + NUM, t, re.I)
-    rng = lambda m, i: m.group(i).replace(",", "") if m else ""
+    lines = [ln.strip() for ln in t.split("\n") if ln.strip()]
+    rng = after_label(lines, ["Day Low / High"], "range")
+    wk = after_label(lines, ["52-Week Low / High", "52W Low / High"], "range")
     out = {
         "symbol": sym,
-        "price": grab(r"Stock Price Today" + G + NUM, t),
-        "prev_close": grab(r"Prev(?:ious|\.)?\s*Close" + G + NUM, t),
-        "day_low": rng(day, 1), "day_high": rng(day, 2),
-        "wk52_low": rng(wk, 1), "wk52_high": rng(wk, 2),
+        "price": grab(r"Stock Price Today[\s:]*₱?\s*" + NUM, t),
+        "prev_close": after_label(lines, ["Previous Close"], "money"),
+        "day_low": rng[0] if rng else "", "day_high": rng[1] if rng else "",
+        "wk52_low": wk[0] if wk else "", "wk52_high": wk[1] if wk else "",
         # metric block first; filgit's own description sentence as fallback
-        "pe": grab(r"P/?E\s*Ratio" + G + NUM, t) or grab(r"P/?E\s*ratio\s*(?:is|of)\s*" + NUM, t),
-        "eps": grab(r"current EPS is\s*" + NUM, t) or grab(r"Earnings Per Share" + G + NUM, t),
-        "div_yield": grab(r"Dividend Yield" + G + NUM + r"\s*%", t),
-        "market_cap": grab(r"Market Cap(?:italization)?[\s:]*(₱?\s*[\d,.]+\s*(?:Thousand|Million|Billion|Trillion)?)", t),
+        "pe": after_label(lines, ["P/E Ratio"], "number")
+              or grab(r"P/?E\s*ratio\s*(?:is|of)\s*" + NUM, t),
+        "eps": grab(r"current EPS is\s*" + NUM, t)
+               or after_label(lines, ["Earnings Per Share", "EPS"], "number"),
+        "div_yield": after_label(lines, ["Dividend Yield"], "percent"),
+        "market_cap": after_label(lines, ["Market Cap"], "cap"),
         "filgit_updated": grab(r"Last updated[:\s]*(\d{2}-[A-Za-z]{3}-\d{4}[^\n]{0,20})", t),
     }
     if DEBUG:
-        for lab in ["Previous Close", "Day Low", "52W", "52-Week", "P/E", "Dividend Yield", "Market Cap"]:
-            for m in list(re.finditer(re.escape(lab), t, re.I))[:2]:
-                print(f"  DEBUG {lab!r}: " + t[m.start():m.start() + 90].replace("\n", " ⏎ "))
+        for lab in ["Previous Close", "Day Low / High", "52-Week Low / High", "P/E Ratio",
+                    "Dividend Yield", "Market Cap"]:
+            idx = [i for i, ln in enumerate(lines) if ln.lower() == lab.lower()]
+            if idx:
+                nxt = " | ".join(x[:50] for x in lines[idx[-1] + 1: idx[-1] + 5])
+                print(f"  DEBUG {lab}: {nxt}")
     return out
 
 
