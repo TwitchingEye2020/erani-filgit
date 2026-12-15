@@ -1,0 +1,47 @@
+name: E-RANI filgit refresh
+
+on:
+  schedule:
+    # Times are UTC. PHT = UTC+8. Odd minutes avoid GitHub's top-of-hour rush.
+    - cron: "37 21 * * 0-4"   # 5:37 AM PHT Mon-Fri (lands before the 6 AM brief)
+    - cron: "37 7 * * 1-5"    # 3:37 PM PHT Mon-Fri (lands before the 4 PM brief)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Test only: fetch filgit, don't write the sheet"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write   # only for the keep-alive commit below
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch filgit and push to E-RANI sheet
+        env:
+          ERANI_WEBAPP_URL: ${{ secrets.ERANI_WEBAPP_URL }}
+          ERANI_SECRET: ${{ secrets.ERANI_SECRET }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '0' }}
+        run: python filgit_push.py
+
+      # Public repos stop running schedules after 60 days with no activity.
+      # One small commit each Monday morning run keeps the repo active.
+      - name: Keep-alive commit (Mondays)
+        if: github.event_name == 'schedule' && github.event.schedule == '37 21 * * 0-4'
+        run: |
+          [ "$(date -u +%u)" = "7" ] || exit 0   # Sunday UTC = Monday morning PHT
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > last_run.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add last_run.txt
+          git commit -m "keep-alive" || exit 0
+          git push
