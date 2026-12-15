@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 WEBAPP_URL = os.environ.get("ERANI_WEBAPP_URL", "").strip()
 SECRET = os.environ.get("ERANI_SECRET", "").strip()
 DRY_RUN = os.environ.get("DRY_RUN", "") == "1"   # test mode: fetch filgit only, don't post
+DEBUG = DRY_RUN                                    # print label snippets (public test tickers only)
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -107,23 +108,29 @@ def scrape_stock(sym):
     if status != 200:
         return {"symbol": sym, "error": f"HTTP {status}"}
     t = page_text(body)
-    day = re.search(r"Day Low\s*/\s*High\s*₱\s*" + NUM + r"\s*-\s*₱\s*" + NUM, t, re.I)
-    wk = re.search(r"52W Low\s*/\s*High\s*₱\s*" + NUM + r"\s*-\s*₱\s*" + NUM, t, re.I)
-    eps = grab(r"current EPS is\s*" + NUM, t) or grab(r"Earnings Per Share\s*" + NUM, t)
-    return {
+    G = r"[\s:]*₱?\s*"                       # gap: spaces, colon, optional peso sign (no letters)
+    SEP = r"\s*(?:-|–|—|to|/)\s*₱?\s*"       # between low and high
+    day = re.search(r"Day(?:'s)?\s*(?:Low\s*/\s*High|Range)" + G + NUM + SEP + NUM, t, re.I)
+    wk = re.search(r"52[\s-]*W(?:ee)?k?s?\s*(?:Low\s*/\s*High|Range)" + G + NUM + SEP + NUM, t, re.I)
+    rng = lambda m, i: m.group(i).replace(",", "") if m else ""
+    out = {
         "symbol": sym,
-        "price": grab(r"Stock Price Today\s*₱\s*" + NUM, t),
-        "prev_close": grab(r"Previous Close\s*₱\s*" + NUM, t),
-        "day_low": day.group(1).replace(",", "") if day else "",
-        "day_high": day.group(2).replace(",", "") if day else "",
-        "wk52_low": wk.group(1).replace(",", "") if wk else "",
-        "wk52_high": wk.group(2).replace(",", "") if wk else "",
-        "pe": grab(r"P/E Ratio\s*" + NUM, t),
-        "eps": eps,
-        "div_yield": grab(r"Dividend Yield\s*" + NUM + r"\s*%", t),
-        "market_cap": grab(r"Market Cap\s*(₱\s*[\d,.]+\s*(?:Thousand|Million|Billion|Trillion)?)", t),
+        "price": grab(r"Stock Price Today" + G + NUM, t),
+        "prev_close": grab(r"Prev(?:ious|\.)?\s*Close" + G + NUM, t),
+        "day_low": rng(day, 1), "day_high": rng(day, 2),
+        "wk52_low": rng(wk, 1), "wk52_high": rng(wk, 2),
+        # metric block first; filgit's own description sentence as fallback
+        "pe": grab(r"P/?E\s*Ratio" + G + NUM, t) or grab(r"P/?E\s*ratio\s*(?:is|of)\s*" + NUM, t),
+        "eps": grab(r"current EPS is\s*" + NUM, t) or grab(r"Earnings Per Share" + G + NUM, t),
+        "div_yield": grab(r"Dividend Yield" + G + NUM + r"\s*%", t),
+        "market_cap": grab(r"Market Cap(?:italization)?[\s:]*(₱?\s*[\d,.]+\s*(?:Thousand|Million|Billion|Trillion)?)", t),
         "filgit_updated": grab(r"Last updated[:\s]*(\d{2}-[A-Za-z]{3}-\d{4}[^\n]{0,20})", t),
     }
+    if DEBUG:
+        for lab in ["Previous Close", "Day Low", "52W", "52-Week", "P/E", "Dividend Yield", "Market Cap"]:
+            for m in list(re.finditer(re.escape(lab), t, re.I))[:2]:
+                print(f"  DEBUG {lab!r}: " + t[m.start():m.start() + 90].replace("\n", " ⏎ "))
+    return out
 
 
 def get_symbols():
